@@ -1,0 +1,214 @@
+'use server';
+
+import { db, isFirebaseConfigured } from '@/lib/firebase';
+import { doc, setDoc, getDoc, serverTimestamp, collection, query, where, getDocs, limit, updateDoc } from 'firebase/firestore';
+
+export interface UserProfileData {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+  emailVerified: boolean;
+}
+
+/**
+ * Checks if a user exists in the Firestore 'users' collection by email.
+ * @param email The email to check.
+ * @returns A boolean indicating if the user exists.
+ */
+export async function checkUserExistsByEmail(email: string): Promise<boolean> {
+  if (!isFirebaseConfigured || !db) {
+    console.error('Firebase is not configured. Cannot check user existence.');
+    // To be safe, we prevent login/registration if DB is not configured.
+    throw new Error('Database is not configured.');
+  }
+  
+  try {
+    const usersCollectionRef = collection(db, 'users');
+    const q = query(usersCollectionRef, where('email', '==', email), limit(1));
+    const querySnapshot = await getDocs(q);
+    return !querySnapshot.empty;
+  } catch (error) {
+    console.error('Error checking if user exists by email:', error);
+    // Propagate the error to be handled by the UI.
+    throw new Error('Failed to check user existence in Firestore.');
+  }
+}
+
+
+/**
+ * Creates a user profile document in Firestore if it doesn't already exist.
+ * This function is idempotent.
+ * @param user The Firebase Auth user object.
+ */
+export async function createUserProfile(userData: UserProfileData): Promise<void> {
+  if (!isFirebaseConfigured || !db) {
+    console.error('Firebase is not configured. Skipping user profile creation.');
+    return;
+  }
+
+  const userRef = doc(db, 'users', userData.uid);
+
+  try {
+    const userDoc = await getDoc(userRef);
+    if (userDoc.exists()) {
+      // User profile already exists, no need to do anything.
+      return;
+    }
+    
+    // User profile does not exist, create it.
+    const profileToSave = {
+      ...userData,
+      createdAt: serverTimestamp(),
+    };
+
+    await setDoc(userRef, profileToSave);
+    console.log('User profile created for UID:', userData.uid);
+  } catch (error) {
+    console.error('Error creating or checking user profile:', error);
+    // To avoid failing the entire sign-up process, we can just log the error.
+    // For a production app, you might want more robust error handling or retry logic.
+    throw new Error('Failed to create user profile in Firestore.');
+  }
+}
+
+export interface UserProfileData {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  photoURL: string | null;
+  emailVerified: boolean;
+  phone?: string;
+  bio?: string;
+  location?: string;
+  website?: string;
+  company?: string;
+  jobTitle?: string;
+  experience?: string;
+  specialties?: string;
+  createdAt?: string;
+  lastLogin?: string;
+  listingsCount?: number;
+  totalViews?: number;
+  averageRating?: number;
+}
+
+/**
+ * Updates user profile data in Firestore
+ */
+export async function updateProfile(userId: string, profileData: {
+  displayName?: string;
+  email?: string;
+  phone?: string;
+  bio?: string;
+  location?: string;
+  website?: string;
+  company?: string;
+  jobTitle?: string;
+  experience?: string;
+  specialties?: string;
+}): Promise<boolean> {
+  try {
+    if (!isFirebaseConfigured || !db) {
+      console.error('Firebase not configured');
+      return false;
+    }
+
+    const userRef = doc(db, 'users', userId);
+    const updateData = {
+      ...profileData,
+      updatedAt: serverTimestamp(),
+    };
+
+    await setDoc(userRef, updateData, { merge: true });
+    console.log('Profile updated successfully');
+    return true;
+  } catch (error) {
+    console.error('Error updating profile:', error);
+    return false;
+  }
+}
+
+/**
+ * Gets user profile data from Firestore
+ */
+export async function getUserProfile(userId: string): Promise<UserProfileData | null> {
+  try {
+    if (!isFirebaseConfigured || !db) {
+      console.error('Firebase not configured');
+      return null;
+    }
+
+    const userRef = doc(db, 'users', userId);
+    const userSnap = await getDoc(userRef);
+
+    if (userSnap.exists()) {
+      const userData = userSnap.data();
+      
+      // Get additional stats
+      const listingsQuery = query(
+        collection(db, 'listings'),
+        where('userId', '==', userId)
+      );
+      const listingsSnapshot = await getDocs(listingsQuery);
+      const listings = listingsSnapshot.docs.map(doc => doc.data());
+      
+      const totalViews = listings.reduce((sum, listing) => sum + (listing.views || 0), 0);
+      const averageRating = listings.reduce((sum, listing) => sum + (listing.averageRating || 0), 0) / listings.length || 0;
+
+      return {
+        uid: userId,
+        email: userData.email || null,
+        displayName: userData.displayName || null,
+        photoURL: userData.photoURL || null,
+        emailVerified: userData.emailVerified || false,
+        phone: userData.phone || '',
+        bio: userData.bio || '',
+        location: userData.location || '',
+        website: userData.website || '',
+        company: userData.company || '',
+        jobTitle: userData.jobTitle || '',
+        experience: userData.experience || '',
+        specialties: userData.specialties || '',
+        createdAt: userData.createdAt?.toDate?.()?.toISOString() || userData.createdAt,
+        lastLogin: userData.lastLogin?.toDate?.()?.toISOString() || userData.lastLogin,
+        listingsCount: listings.length,
+        totalViews,
+        averageRating: isNaN(averageRating) ? 0 : averageRating,
+      };
+    } else {
+      // Create user profile if it doesn't exist
+      const newUserData = {
+        uid: userId,
+        email: null,
+        displayName: null,
+        photoURL: null,
+        emailVerified: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      
+      await setDoc(doc(db, 'users', userId), newUserData);
+      return newUserData as UserProfileData;
+    }
+  } catch (error) {
+    console.error('Error getting user profile:', error);
+    return null;
+  }
+}
+
+/**
+ * Updates user's last login timestamp
+ */
+export async function updateLastLogin(userId: string): Promise<void> {
+  try {
+    if (!isFirebaseConfigured || !db) return;
+
+    const userRef = doc(db, 'users', userId);
+    await updateDoc(userRef, {
+      lastLogin: serverTimestamp(),
+    });
+  } catch (error) {
+    console.error('Error updating last login:', error);
+  }
+}
